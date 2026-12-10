@@ -1,0 +1,14 @@
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Large training checkpoints (reproducible via train.py)
+checkpoints/
+*.pt
+*.pth
+
+# OS artifacts
+.DS_Store
+Thumbs.db
