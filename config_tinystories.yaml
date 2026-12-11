@@ -1,0 +1,80 @@
+# CPU-Only Configuration for 50MB TinyStories
+# Uses the same 5.46M parameter TinyLLM architecture validated on TinyShakespeare,
+# now trained on a strict 50MB slice of TinyStories (CDLA-Sharing-1.0).
+
+project:
+  name: "llm-from-scratch-v2-tinystories"
+  mode: "cpu_only"
+  seed: 42
+  max_ram_gb: 10.0
+  max_disk_gb: 5.0
+
+hardware:
+  device: "cpu"
+  dtype: "float32"
+  num_threads: 8
+
+tokenizer:
+  type: "byte_level_bpe"
+  vocab_size: 8000
+  languages:
+    - "en"
+    - "te"
+  tokenizer_path: "tokenizer_tinystories.json"
+  special_tokens:
+    - "<pad>"
+    - "<bos>"
+    - "<eos>"
+    - "<unk>"
+
+model:
+  architecture: "decoder_only_transformer"
+  vocab_size: 8000
+  n_layers: 4
+  d_model: 256
+  n_heads: 4
+  head_dim: 64
+  d_ff: 768
+  context_length: 256
+  dropout: 0.05
+  rope_theta: 10000.0
+  norm_eps: 1.0e-5
+  use_rope: true
+  norm_type: "rmsnorm"
+  pre_norm: true
+  mlp_type: "swiglu"
+  tie_weights: true
+
+dataset:
+  name: "tinystories_50mb"
+  data_dir: "data_tinystories"
+  train_split: 0.9
+  val_split: 0.1
+
+training:
+  optimizer: "adamw"
+  learning_rate: 1.0e-3
+  min_lr: 1.0e-4
+  lr_scheduler: "cosine"
+  warmup_steps: 50
+  weight_decay: 0.1
+  betas: [0.9, 0.95]
+  grad_clip: 1.0
+  batch_size: 8
+  grad_accum_steps: 2          # 4,096 tokens/step
+  max_steps: 1000
+  log_interval: 10
+  eval_interval: 50
+  eval_iters: 10
+  checkpoint_dir: "checkpoints_tinystories"
+  checkpoint_interval: 50
+  max_session_minutes: 9.0     # Pausable cleanly within 10-minute blocks
+  stall_check_steps: 200
+  target_val_loss: 2.0
+
+inference:
+  max_new_tokens: 20
+  temperature: 0.8
+  top_k: 40
+  top_p: 0.9
+  stream: true

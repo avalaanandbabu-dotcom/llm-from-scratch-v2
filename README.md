@@ -9,30 +9,38 @@ A small, real decoder-only Transformer LLM built and trained from scratch (rando
 - **SwiGLU:** Replaces standard FFN with a SiLU-gated linear unit (`SiLU(xW_gate) * xW_up`), improving representation power per parameter.
 - **Weight Tying:** Shares weights between the input token embedding and output LM head, saving millions of parameters and aligning token geometry.
 
-## Active CPU-Only Config (`config_tiny.yaml`)
+## Active CPU-Only Config (`5.46M` params)
 - **Parameters:** `5,458,176` (`5.46M`)
 - **Dimensions:** `4` layers, `d_model=256`, `4` heads (`head_dim=64`), `d_ff=768`, `context_length=256`, `vocab_size=8000`
-- **Tokenizer:** Byte-Level BPE trained from scratch (`tokenizer.json`) with verified lossless English + Telugu Unicode (`U+0C00..U+0C7F`) round-trip.
-- **Dataset:** TinyShakespeare (`1,115,394` bytes / `1.06 MB`, Public Domain / `karpathy/char-rnn` MIT), `319,621` tokens split `89.03%` train (`284,551`) / `10.97%` val (`35,070`).
+- **Tokenizer:** Byte-Level BPE trained from scratch (`tokenizer.json` / `tokenizer_tinystories.json`) with verified lossless English + Telugu Unicode (`U+0C00..U+0C7F`) round-trip.
 
 ## Real Observed Training Results (CPU-Only)
+
+### 1. TinyShakespeare (`1.06 MB`, Public Domain / `karpathy/char-rnn` MIT, `319,621` tokens, 89.03%/10.97% split)
 - **Step 0 (Untrained):** `train_loss=9.0121`, `val_loss=8.9955`
 - **Step 200:** `train_loss=4.5051`, `val_loss=4.8822`
-- **Step 400:** `train_loss=4.0941`, `val_loss=4.6678`
 - **Step 600 (Final):** `train_loss=3.9099`, `val_loss=4.6006`
 
-Sample streaming generation (`python generate.py --prompt "The king went to the" --max-new-tokens 20 --seed 42`):
+### 2. TinyStories (`50 MB` slice, `CDLA-Sharing-1.0`, `12,903,846` tokens, 89.99%/10.01% split)
+- **Step 0 (Untrained):** `train_loss=9.0163`, `val_loss=9.0157`
+- **Step 300:** `train_loss=2.9926`, `val_loss=2.9422`
+- **Step 550 (`ckpt_best.pt`):** `train_loss=2.6919`, `val_loss=2.6450` (ppl `14.08`)
+
+Sample streaming generation (`python generate.py --checkpoint checkpoints_tinystories/ckpt_best.pt --tokenizer tokenizer_tinystories.json --prompt "The king went to the" --max-new-tokens 20 --seed 42`):
 ```text
-The king went to the crown,
-As he hath been a woman to be a man,
-The king hath been so
+The king went to the pond to see the big fish. The fish was happy that he wanted to find the fish.
 ```
 
 ## Quickstart
 ```bash
 python hardware_check.py
-python dataset.py
+python dataset.py --dataset tiny_shakespeare
 python train.py --config config_tiny.yaml
-python generate.py --prompt "The king went to the" --max-new-tokens 20
+
+# Optional 50MB TinyStories stage:
+python dataset.py --dataset tinystories_50mb
+python train.py --config config_tinystories.yaml
+python generate.py --checkpoint checkpoints_tinystories/ckpt_best.pt --tokenizer tokenizer_tinystories.json --prompt "The king went to the" --max-new-tokens 20
+
 python -m pytest -v
 ```

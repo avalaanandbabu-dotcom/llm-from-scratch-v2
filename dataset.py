@@ -24,6 +24,11 @@ TINY_SHAKESPEARE_LICENSE = (
     "Public Domain (William Shakespeare's works); "
     "dataset packaging from karpathy/char-rnn (MIT License)"
 )
+TINYSTORIES_URL = (
+    "https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main/TinyStoriesV2-GPT4-train.txt"
+)
+TINYSTORIES_LICENSE = "CDLA-Sharing-1.0 (roneneldan/TinyStories)"
+TINYSTORIES_MAX_BYTES = 50 * 1024 * 1024  # Exact 50 MiB cap
 MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024  # Strict <500 MB rule
 
 
@@ -43,26 +48,100 @@ def download_tiny_shakespeare(raw_path: Path) -> Path:
     return raw_path
 
 
+def download_tinystories_50mb(raw_path: Path, max_bytes: int = TINYSTORIES_MAX_BYTES) -> Path:
+    """Download strictly at most 50 MiB of TinyStories via HTTP Range streaming."""
+    if max_bytes > MAX_DOWNLOAD_BYTES:
+        raise RuntimeError(f"Requested {max_bytes} bytes exceeds 500 MB cap")
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    if raw_path.is_file() and raw_path.stat().st_size > 10 * 1024 * 1024:
+        return raw_path
+
+    headers = {"Range": f"bytes=0-{max_bytes - 1}"}
+    with requests.get(TINYSTORIES_URL, headers=headers, stream=True, timeout=60) as resp:
+        resp.raise_for_status()
+        received = 0
+        tmp_path = raw_path.with_suffix(".tmp")
+        with tmp_path.open("wb") as f:
+            for chunk in resp.iter_content(chunk_size=262_144):
+                if not chunk:
+                    continue
+                remaining = max_bytes - received
+                if remaining <= 0:
+                    break
+                if len(chunk) > remaining:
+                    chunk = chunk[:remaining]
+                f.write(chunk)
+                received += len(chunk)
+                if received >= max_bytes:
+                    break
+
+    # Trim cleanly at the last <|endoftext|> marker so no story is cut mid-sentence
+    text = tmp_path.read_bytes().decode("utf-8", errors="ignore")
+    marker = "<|endoftext|>"
+    last_end = text.rfind(marker)
+    if last_end != -1:
+        text = text[: last_end + len(marker)] + "\n"
+    raw_path.write_text(text, encoding="utf-8")
+    tmp_path.unlink(missing_ok=True)
+    return raw_path
+
+
+def _encode_in_chunks(tokenizer, text: str, chunk_chars: int = 1_000_000) -> list[int]:
+    """Encode large text in line-aligned chunks to keep peak RAM low."""
+    ids: list[int] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        end = min(n, pos + chunk_chars)
+        if end < n:
+            nl = text.find("\n", end)
+            if nl != -1 and nl - end < 2000:
+                end = nl + 1
+        ids.extend(tokenizer.encode(text[pos:end]).ids)
+        pos = end
+    return ids
+
+
 def prepare_dataset(
+    dataset_name: str = "tiny_shakespeare",
     data_dir: str | Path = "data",
     tokenizer_path: str | Path = "tokenizer.json",
     vocab_size: int = 8000,
     train_ratio: float = 0.9,
 ) -> dict:
-    """Download TinyShakespeare, train tokenizer.json, and save 90/10 uint16 token splits."""
+    """Download authorized dataset, train Byte-Level BPE, and save 90/10 uint16 token splits."""
     data_root = Path(data_dir)
     data_root.mkdir(parents=True, exist_ok=True)
-    raw_path = download_tiny_shakespeare(data_root / "tinyshakespeare.txt")
+
+    if dataset_name == "tiny_shakespeare":
+        raw_path = download_tiny_shakespeare(data_root / "tinyshakespeare.txt")
+        display_name = "TinyShakespeare"
+        source_url = TINY_SHAKESPEARE_URL
+        license_str = TINY_SHAKESPEARE_LICENSE
+    elif dataset_name == "tinystories_50mb":
+        raw_path = download_tinystories_50mb(data_root / "tinystories_50mb.txt")
+        display_name = "TinyStories (50MB slice)"
+        source_url = TINYSTORIES_URL
+        license_str = TINYSTORIES_LICENSE
+    else:
+        raise ValueError(
+            f"Unauthorized dataset '{dataset_name}'. Allowed: 'tiny_shakespeare', 'tinystories_50mb'."
+        )
 
     text = raw_path.read_text(encoding="utf-8")
     n_chars = len(text)
-    n_bytes = len(text.encode("utf-8"))
+    n_bytes = raw_path.stat().st_size
 
-    # 90/10 split at character boundary (clean newline alignment near 90%)
+    # 90/10 split at story/newline boundary near 90%
     split_idx = int(n_chars * train_ratio)
-    nl_pos = text.find("\n", split_idx)
-    if nl_pos != -1 and nl_pos - split_idx < 500:
-        split_idx = nl_pos + 1
+    if dataset_name == "tinystories_50mb":
+        marker_pos = text.find("<|endoftext|>", split_idx)
+        if marker_pos != -1:
+            split_idx = marker_pos + len("<|endoftext|>")
+    else:
+        nl_pos = text.find("\n", split_idx)
+        if nl_pos != -1 and nl_pos - split_idx < 500:
+            split_idx = nl_pos + 1
 
     train_text = text[:split_idx]
     val_text = text[split_idx:]
@@ -80,8 +159,8 @@ def prepare_dataset(
     verify_english_and_telugu(tok)
     train_txt_path.unlink(missing_ok=True)
 
-    train_ids = tok.encode(train_text).ids
-    val_ids = tok.encode(val_text).ids
+    train_ids = _encode_in_chunks(tok, train_text)
+    val_ids = _encode_in_chunks(tok, val_text)
     total_tokens = len(train_ids) + len(val_ids)
 
     dtype = np.uint16 if tok.get_vocab_size() <= 65535 else np.uint32
@@ -89,9 +168,10 @@ def prepare_dataset(
     np.array(val_ids, dtype=dtype).tofile(data_root / "val.bin")
 
     meta = {
-        "dataset": "TinyShakespeare",
-        "source_url": TINY_SHAKESPEARE_URL,
-        "license": TINY_SHAKESPEARE_LICENSE,
+        "dataset": display_name,
+        "dataset_key": dataset_name,
+        "source_url": source_url,
+        "license": license_str,
         "raw_bytes": n_bytes,
         "raw_chars": n_chars,
         "vocab_size": tok.get_vocab_size(),
@@ -137,23 +217,35 @@ class TokenBlockDataset:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Prepare TinyShakespeare dataset & tokenizer.json")
-    parser.add_argument("--data-dir", type=str, default="data")
-    parser.add_argument("--tokenizer", type=str, default="tokenizer.json")
+    parser = argparse.ArgumentParser(description="Prepare authorized dataset & Byte-Level BPE tokenizer")
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="tiny_shakespeare",
+        choices=["tiny_shakespeare", "tinystories_50mb"],
+    )
+    parser.add_argument("--data-dir", type=str, default=None)
+    parser.add_argument("--tokenizer", type=str, default=None)
     parser.add_argument("--vocab-size", type=int, default=8000)
     args = parser.parse_args()
 
+    data_dir = args.data_dir or ("data" if args.dataset == "tiny_shakespeare" else "data_tinystories")
+    tok_path = args.tokenizer or (
+        "tokenizer.json" if args.dataset == "tiny_shakespeare" else "tokenizer_tinystories.json"
+    )
+
     meta = prepare_dataset(
-        data_dir=args.data_dir,
-        tokenizer_path=args.tokenizer,
+        dataset_name=args.dataset,
+        data_dir=data_dir,
+        tokenizer_path=tok_path,
         vocab_size=args.vocab_size,
     )
     print("=" * 68)
-    print("DATASET PREPARED: TinyShakespeare")
+    print(f"DATASET PREPARED: {meta['dataset']}")
     print("=" * 68)
     print(f"License      : {meta['license']}")
     print(f"Raw Size     : {meta['raw_bytes']:,} bytes ({meta['raw_bytes'] / (1024*1024):.2f} MB)")
-    print(f"Vocab Size   : {meta['vocab_size']:,} (Byte-Level BPE, saved to {args.tokenizer})")
+    print(f"Vocab Size   : {meta['vocab_size']:,} (Byte-Level BPE, saved to {tok_path})")
     print(f"Total Tokens : {meta['total_tokens']:,}")
     print(f"Train Split  : {meta['train_tokens']:,} tokens ({meta['train_ratio']*100:.2f}%)")
     print(f"Val Split    : {meta['val_tokens']:,} tokens ({meta['val_ratio']*100:.2f}%)")

@@ -4,8 +4,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Large training checkpoints (reproducible via train.py)
+# Large training checkpoints and 50MB TinyStories binaries
 checkpoints/
+checkpoints_tinystories/
+data_tinystories/
 *.pt
 *.pth
 

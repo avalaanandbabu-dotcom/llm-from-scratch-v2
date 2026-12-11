@@ -1,8 +1,14 @@
 import json
 from pathlib import Path
+import pytest
 
-from dataset import load_token_array
+from dataset import load_token_array, prepare_dataset
 from tokenizer import load_tokenizer, verify_english_and_telugu
+
+
+def test_unauthorized_dataset_rejected() -> None:
+    with pytest.raises(ValueError, match="Unauthorized dataset"):
+        prepare_dataset(dataset_name="openwebtext")
 
 
 def test_prepared_tinyshakespeare_artifacts() -> None:
